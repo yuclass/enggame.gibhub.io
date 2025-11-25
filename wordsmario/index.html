@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>單詞馬里奧 - Word Mario</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: Pixel Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    
+    <!-- XLSX Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+    <!-- Font Awesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden; /* 防止滾動 */
+            background-color: #5c94fc; /* Mario Sky Blue */
+            touch-action: none; /* 防止移動端拖動刷新 */
+        }
+        
+        .font-pixel {
+            font-family: 'Press Start 2P', cursive;
+        }
+
+        /* 雲朵動畫 */
+        .cloud {
+            position: absolute;
+            background: rgba(255, 255, 255, 0.8);
+            border-radius: 50px;
+            animation: drift linear infinite;
+            z-index: -1;
+        }
+        
+        @keyframes drift {
+            from { transform: translateX(-200px); }
+            to { transform: translateX(100vw); }
+        }
+
+        /* Mario 風格按鈕 */
+        .btn-mario {
+            transition: all 0.1s;
+            box-shadow: 0 4px 0 rgba(0,0,0,0.2);
+        }
+        .btn-mario:active {
+            transform: translateY(4px);
+            box-shadow: 0 0 0 rgba(0,0,0,0.2);
+        }
+
+        /* 模態框過渡 */
+        .modal-enter { opacity: 0; transform: scale(0.9); }
+        .modal-enter-active { opacity: 1; transform: scale(1); transition: opacity 0.3s, transform 0.3s; }
+        .modal-exit { opacity: 1; }
+        .modal-exit-active { opacity: 0; transform: scale(0.9); transition: opacity 0.3s, transform 0.3s; }
+
+        /* 畫布樣式 */
+        #gameCanvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 隱藏滾動條但保持功能 */
+        .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+        }
+        .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col text-white select-none">
+
+    <!-- 背景裝飾 -->
+    <div id="clouds-container" class="absolute inset-0 pointer-events-none overflow-hidden"></div>
+    <div class="absolute bottom-0 w-full h-16 bg-green-500 border-t-8 border-green-700 z-0"></div> <!-- 地面 -->
+
+    <!-- 主應用容器 -->
+    <div id="app" class="relative z-10 w-full h-full flex flex-col">
+        
+        <!-- 導航/標題欄 -->
+        <header class="p-4 flex justify-between items-center bg-red-600 border-b-4 border-red-800 shadow-lg">
+            <div>
+                <h1 class="text-xl md:text-3xl font-pixel text-yellow-300 drop-shadow-md">單詞馬里奧</h1>
+                <p class="text-xs md:text-sm font-bold opacity-90 tracking-widest">WORD MARIO</p>
+            </div>
+            <div id="header-controls">
+                <!-- 動態注入頂部按鈕 -->
+            </div>
+        </header>
+
+        <!-- 主內容區域 -->
+        <main id="main-content" class="flex-1 relative overflow-hidden flex flex-col items-center justify-center p-4">
+            <!-- 這裡將通過 JS 動態渲染不同的視圖 (Home, Game, Result) -->
+        </main>
+
+    </div>
+
+    <!-- 模態框容器 -->
+    <div id="modal-container" class="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center hidden">
+        <!-- 模態框內容動態注入 -->
+    </div>
+
+    <!-- JavaScript 邏輯 -->
+    <script>
+        // --- 1. 狀態管理 (State Management) ---
+        const APP_STATE = {
+            currentView: 'home', // home, game, result
+            lists: [],
+            currentListIndex: null,
+            gameSession: {
+                targetCount: 10,
+                queue: [],
+                currentIndex: 0,
+                currentWord: null,
+                inputProgress: "",
+                errors: [], // {word: obj, skipped: bool}
+                score: 0
+            },
+            audioEnabled: true
+        };
+
+        const DEFAULT_LIST = {
+            id: 'default_01',
+            name: '精選詞彙 (示例)',
+            isDefault: true,
+            words: [
+                { zh: '蘋果', en: 'apple' },
+                { zh: '香蕉', en: 'banana' },
+                { zh: '電腦', en: 'computer' },
+                { zh: '恐龍', en: 'dinosaur' },
+                { zh: '大象', en: 'elephant' },
+                { zh: '朋友', en: 'friend' },
+                { zh: '吉他', en: 'guitar' },
+                { zh: '快樂', en: 'happy' },
+                { zh: '島嶼', en: 'island' },
+                { zh: '果汁', en: 'juice' }
+            ]
+        };
+
+        // --- 2. 數據存儲 (LocalStorage) ---
+        const Storage = {
+            key: 'word_mario_data',
+            load: function() {
+                const raw = localStorage.getItem(this.key);
+                if (raw) {
+                    APP_STATE.lists = JSON.parse(raw);
+                    // 確保默認列表存在且最新
+                    const defaultIdx = APP_STATE.lists.findIndex(l => l.isDefault);
+                    if (defaultIdx === -1) {
+                        APP_STATE.lists.unshift(DEFAULT_LIST);
+                    } else {
+                        APP_STATE.lists[defaultIdx] = DEFAULT_LIST; // 重置默認列表以防被修改壞
+                    }
+                } else {
+                    APP_STATE.lists = [DEFAULT_LIST];
+                    this.save();
+                }
+            },
+            save: function() {
+                localStorage.setItem(this.key, JSON.stringify(APP_STATE.lists));
+            }
+        };
+
+        // --- 3. 音頻系統 (Web Audio API & Speech) ---
+        const AudioSys = {
+            ctx: null,
+            init: function() {
+                window.AudioContext = window.AudioContext || window.webkitAudioContext;
+                this.ctx = new AudioContext();
+            },
+            playTone: function(type, freqStart, freqEnd, duration) {
+                if (!this.ctx) this.init();
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                
+                osc.type = type;
+                osc.frequency.setValueAtTime(freqStart, this.ctx.currentTime);
+                if (freqEnd) {
+                    osc.frequency.linearRampToValueAtTime(freqEnd, this.ctx.currentTime + duration);
+                }
+                
+                gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+                
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(this.ctx.currentTime + duration);
+            },
+            playJump: function() { this.playTone('square', 150, 600, 0.1); },
+            playBump: function() { this.playTone('sawtooth', 150, 50, 0.1); },
+            playCoin: function() { 
+                if (!this.ctx) this.init();
+                const t = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(987, t);
+                osc.frequency.setValueAtTime(1318, t + 0.08);
+                gain.gain.value = 0.2;
+                gain.gain.linearRampToValueAtTime(0, t + 0.5);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(t + 0.5);
+            },
+            playWin: function() {
+                // 簡單的勝利旋律
+                let notes = [523, 659, 784, 1046, 784, 1046];
+                notes.forEach((freq, i) => {
+                    setTimeout(() => this.playTone('square', freq, null, 0.1), i * 150);
+                });
+            },
+            speak: function(text) {
+                if ('speechSynthesis' in window) {
+                    window.speechSynthesis.cancel();
+                    const utterance = new SpeechSynthesisUtterance(text);
+                    utterance.lang = 'en-US';
+                    utterance.rate = 0.9;
+                    window.speechSynthesis.speak(utterance);
+                }
+            }
+        };
+
+        // --- 4. 視圖渲染器 (View Renderers) ---
+        const View = {
+            main: document.getElementById('main-content'),
+            headerControls: document.getElementById('header-controls'),
+            
+            clear: function() {
+                this.main.innerHTML = '';
+                this.headerControls.innerHTML = '';
+            },
+
+            renderHome: function() {
+                APP_STATE.currentView = 'home';
+                this.clear();
+                
+                // 構建列表 HTML
+                let listHtml = APP_STATE.lists.map((list, index) => `
+                    <div class="bg-white text-gray-800 rounded-lg p-4 mb-3 shadow-md border-b-4 border-gray-300 flex justify-between items-center transform transition hover:scale-[1.01]">
+                        <div>
+                            <h3 class="font-bold text-lg text-blue-800">${list.name}</h3>
+                            <span class="text-xs bg-yellow-400 text-yellow-900 px-2 py-1 rounded-full font-bold shadow-sm">
+                                ${list.words.length} 單詞
+                            </span>
+                        </div>
+                        <div class="flex gap-2">
+                            ${!list.isDefault ? `
+                                <button onclick="Actions.editList(${index})" class="bg-blue-500 hover:bg-blue-600 text-white p-2 rounded shadow border-b-2 border-blue-700 active:border-b-0 active:translate-y-[2px]">
+                                    <i class="fas fa-edit"></i>
+                                </button>
+                                <button onclick="Actions.deleteList(${index})" class="bg-red-500 hover:bg-red-600 text-white p-2 rounded shadow border-b-2 border-red-700 active:border-b-0 active:translate-y-[2px]">
+                                    <i class="fas fa-trash"></i>
+                                </button>
+                            ` : '<span class="text-gray-400 text-xs italic mr-2">系統內置</span>'}
+                            <button onclick="Actions.showStartModal(${index})" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded font-bold shadow-md btn-mario border-b-4 border-green-700">
+                                開始
+                            </button>
+                        </div>
+                    </div>
+                `).join('');
+
+                const html = `
+                    <div class="w-full max-w-2xl h-full flex flex-col">
+                        <div class="flex-1 overflow-y-auto scrollbar-hide pb-20">
+                            ${listHtml}
+                        </div>
+                        <div class="absolute bottom-4 left-0 w-full px-4 flex justify-center gap-3">
+                            <button onclick="Actions.showCreateModal()" class="flex-1 bg-yellow-400 hover:bg-yellow-500 text-yellow-900 font-bold py-3 px-4 rounded-xl shadow-lg border-b-4 border-yellow-600 btn-mario flex items-center justify-center gap-2">
+                                <i class="fas fa-plus-circle"></i> 創建新列表
+                            </button>
+                            <button onclick="Actions.showImportModal()" class="flex-1 bg-purple-500 hover:bg-purple-600 text-white font-bold py-3 px-4 rounded-xl shadow-lg border-b-4 border-purple-700 btn-mario flex items-center justify-center gap-2">
+                                <i class="fas fa-file-excel"></i> 導入 Excel
+                            </button>
+                        </div>
+                    </div>
+                `;
+                this.main.innerHTML = html;
+            },
+
+            renderGame: function() {
+                APP_STATE.currentView = 'game';
+                this.clear();
+
+                // 遊戲頭部按鈕
+                this.headerControls.innerHTML = `
+                    <button onclick="Game.exit()" class="text-xs bg-red-700 hover:bg-red-800 px-3 py-1 rounded border border-red-900 text-white">
+                        <i class="fas fa-times"></i> 退出
+                    </button>
+                `;
+
+                const html = `
+                    <div class="w-full h-full flex flex-col relative">
+                        <!-- 頂部 HUD -->
+                        <div class="flex justify-between items-center bg-black bg-opacity-30 p-2 rounded-lg mb-2 backdrop-blur-sm">
+                            <div class="font-pixel text-yellow-300 text-sm md:text-base">
+                                <i class="fas fa-star mr-1"></i> <span id="hud-progress">1 / 10</span>
+                            </div>
+                            <button onclick="Game.skipWord()" class="bg-gray-600 hover:bg-gray-700 text-white text-xs px-3 py-1 rounded border-b-2 border-gray-800 active:border-b-0">
+                                跳過 <i class="fas fa-forward"></i>
+                            </button>
+                        </div>
+
+                        <!-- 提示與顯示區 -->
+                        <div class="text-center mb-4 z-20">
+                            <div id="prompt-cn" class="text-3xl md:text-5xl font-bold text-white drop-shadow-lg mb-2 animate-bounce-short">
+                                準備...
+                            </div>
+                            <div class="flex items-center justify-center gap-2">
+                                <div id="prompt-en" class="font-pixel text-2xl md:text-4xl text-yellow-200 tracking-widest bg-black bg-opacity-40 px-4 py-2 rounded-lg min-h-[60px] flex items-center">
+                                    _ _ _ _ _
+                                </div>
+                                <button onclick="AudioSys.speak(APP_STATE.gameSession.currentWord.en)" class="bg-blue-500 p-2 rounded-full shadow hover:bg-blue-400">
+                                    <i class="fas fa-volume-up"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- 畫布區域 -->
+                        <div class="flex-1 relative bg-white bg-opacity-10 rounded-xl border-4 border-white border-opacity-30 shadow-inner overflow-hidden cursor-crosshair">
+                            <canvas id="gameCanvas"></canvas>
+                        </div>
+                    </div>
+                `;
+                this.main.innerHTML = html;
+                Game.initCanvas();
+            },
+
+            renderResult: function() {
+                APP_STATE.currentView = 'result';
+                this.clear();
+                
+                const session = APP_STATE.gameSession;
+                const isPerfect = session.errors.length === 0;
+
+                const errorsHtml = session.errors.map(err => `
+                    <div class="bg-red-100 p-3 rounded-lg mb-2 flex justify-between items-center text-red-900 shadow-sm">
+                        <div>
+                            <div class="font-bold text-lg">${err.word.en}</div>
+                            <div class="text-sm text-gray-600">${err.word.zh} ${err.skipped ? '(跳過)' : ''}</div>
+                        </div>
+                        <button onclick="AudioSys.speak('${err.word.en}')" class="bg-red-500 text-white w-8 h-8 rounded-full flex items-center justify-center shadow hover:bg-red-600">
+                            <i class="fas fa-volume-up"></i>
+                        </button>
+                    </div>
+                `).join('');
+
+                const html = `
+                    <div class="text-center w-full max-w-lg bg-white rounded-2xl p-6 shadow-2xl text-gray-800 animate-slide-up border-4 ${isPerfect ? 'border-yellow-400' : 'border-blue-400'}">
+                        
+                        ${isPerfect ? `
+                            <div class="text-5xl mb-4 text-yellow-500 animate-pulse"><i class="fas fa-trophy"></i></div>
+                            <h2 class="text-3xl font-pixel text-yellow-600 mb-2">PERFECT!</h2>
+                            <p class="text-gray-500 mb-6">太棒了！你的拼寫完美無缺！</p>
+                        ` : `
+                            <div class="text-5xl mb-4 text-blue-500"><i class="fas fa-clipboard-check"></i></div>
+                            <h2 class="text-2xl font-bold text-blue-700 mb-2">完成！</h2>
+                            <p class="text-gray-500 mb-6">別灰心，再接再厲！複習一下錯詞吧。</p>
+                        `}
+
+                        ${!isPerfect ? `
+                            <div class="text-left mb-6 max-h-60 overflow-y-auto bg-gray-50 rounded-lg p-2 border-inner">
+                                ${errorsHtml}
+                            </div>
+                        ` : ''}
+
+                        <button onclick="View.renderHome()" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 rounded-xl shadow-lg border-b-4 border-blue-700 btn-mario">
+                            <i class="fas fa-home"></i> 返回主菜單
+                        </button>
+                    </div>
+                `;
+                this.main.innerHTML = html;
+                if(isPerfect) AudioSys.playWin();
+            }
+        };
+
+        // --- 5. 模態框控制器 ---
+        const Modal = {
+            container: document.getElementById('modal-container'),
+            show: function(html) {
+                this.container.innerHTML = html;
+                this.container.classList.remove('hidden');
+                // 動畫效果
+                const content = this.container.firstElementChild;
+                content.classList.add('modal-enter');
+                requestAnimationFrame(() => {
+                    content.classList.add('modal-enter-active');
+                    content.classList.remove('modal-enter');
+                });
+            },
+            close: function() {
+                const content = this.container.firstElementChild;
+                if(content) {
+                    content.classList.add('modal-exit-active');
+                    setTimeout(() => {
+                        this.container.classList.add('hidden');
+                        this.container.innerHTML = '';
+                    }, 300);
+                } else {
+                    this.container.classList.add('hidden');
+                }
+            }
+        };
+
+        // --- 6. 遊戲邏輯引擎 ---
+        const Game = {
+            canvas: null,
+            ctx: null,
+            rafId: null,
+            blocks: [],
+            particles: [],
+            lastTime: 0,
+            
+            // 啟動遊戲會話
+            start: function(listIndex, count) {
+                const list = APP_STATE.lists[listIndex];
+                let words = [...list.words];
+                
+                // 隨機打亂
+                words.sort(() => Math.random() - 0.5);
+                // 截取數量
+                words = words.slice(0, count);
+
+                APP_STATE.gameSession = {
+                    targetCount: words.length,
+                    queue: words,
+                    currentIndex: 0,
+                    currentWord: null,
+                    inputProgress: "", // 已輸入的字母
+                    errors: [],
+                    score: 0
+                };
+                
+                APP_STATE.currentListIndex = listIndex;
+                View.renderGame();
+                this.nextWord();
+            },
+
+            nextWord: function() {
+                const session = APP_STATE.gameSession;
+                if (session.currentIndex >= session.targetCount) {
+                    View.renderResult();
+                    return;
+                }
+
+                session.currentWord = session.queue[session.currentIndex];
+                session.inputProgress = "";
+                
+                this.updateHUD();
+                this.spawnBlocks();
+                AudioSys.speak(session.currentWord.en); // 讀一遍單詞（可選）
+            },
+
+            updateHUD: function() {
+                const session = APP_STATE.gameSession;
+                document.getElementById('hud-progress').innerText = `${session.currentIndex + 1} / ${session.targetCount}`;
+                document.getElementById('prompt-cn').innerText = session.currentWord.zh;
+                
+                const targetLen = session.currentWord.en.length;
+                const currentLen = session.inputProgress.length;
+                let display = session.inputProgress.split('').join(' ') + ' ' + Array(targetLen - currentLen).fill('_').join(' ');
+                document.getElementById('prompt-en').innerText = display;
+            },
+
+            initCanvas: function() {
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                
+                const resize = () => {
+                    this.canvas.width = this.canvas.offsetWidth;
+                    this.canvas.height = this.canvas.offsetHeight;
+                };
+                window.addEventListener('resize', resize);
+                resize();
+
+                // 事件綁定
+                const handleInput = (e) => {
+                    e.preventDefault();
+                    const rect = this.canvas.getBoundingClientRect();
+                    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                    const x = clientX - rect.left;
+                    const y = clientY - rect.top;
+                    this.checkClick(x, y);
+                };
+                this.canvas.addEventListener('mousedown', handleInput);
+                this.canvas.addEventListener('touchstart', handleInput, {passive: false});
+
+                this.lastTime = performance.now();
+                this.loop(this.lastTime);
+            },
+
+            spawnBlocks: function() {
+                this.blocks = [];
+                const word = APP_STATE.gameSession.currentWord.en.toUpperCase();
+                const neededChars = word.split('');
+                
+                // 添加一些干擾項
+                const distractorCount = Math.min(5, 10 - neededChars.length);
+                const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                for(let i=0; i<distractorCount; i++) {
+                    neededChars.push(alphabet[Math.floor(Math.random() * 26)]);
+                }
+
+                neededChars.forEach(char => {
+                    this.blocks.push({
+                        x: Math.random() * (this.canvas.width - 50),
+                        y: Math.random() * (this.canvas.height - 50),
+                        vx: (Math.random() - 0.5) * 2, // 速度
+                        vy: (Math.random() - 0.5) * 2,
+                        size: 40 + Math.random() * 10, // 大小變化
+                        char: char,
+                        color: '#FBBF24', // Mario Block Gold
+                        shake: 0
+                    });
+                });
+            },
+
+            checkClick: function(x, y) {
+                const session = APP_STATE.gameSession;
+                const targetWord = session.currentWord.en.toUpperCase();
+                const nextChar = targetWord[session.inputProgress.length];
+
+                // 反向遍歷，因為後畫的在上面
+                for (let i = this.blocks.length - 1; i >= 0; i--) {
+                    const b = this.blocks[i];
+                    if (x >= b.x && x <= b.x + b.size && y >= b.y && y <= b.y + b.size) {
+                        
+                        if (b.char === nextChar) {
+                            // 正確
+                            AudioSys.playCoin();
+                            this.createParticles(b.x + b.size/2, b.y + b.size/2, '#FBBF24');
+                            session.inputProgress += b.char;
+                            this.blocks.splice(i, 1); // 移除方塊
+                            this.updateHUD();
+
+                            // 檢查單詞是否完成
+                            if (session.inputProgress.length === targetWord.length) {
+                                AudioSys.speak(session.currentWord.en);
+                                setTimeout(() => {
+                                    session.currentIndex++;
+                                    this.nextWord();
+                                }, 1000);
+                            }
+                        } else {
+                            // 錯誤
+                            AudioSys.playBump();
+                            b.shake = 20; // 觸發震動
+                            
+                            // 記錄錯誤
+                            const existingErr = session.errors.find(e => e.word.en === session.currentWord.en);
+                            if (!existingErr) {
+                                session.errors.push({ word: session.currentWord, skipped: false });
+                            }
+                        }
+                        break; // 只處理點擊到的第一個
+                    }
+                }
+            },
+
+            createParticles: function(x, y, color) {
+                for(let i=0; i<8; i++) {
+                    this.particles.push({
+                        x: x, y: y,
+                        vx: (Math.random() - 0.5) * 10,
+                        vy: (Math.random() - 0.5) * 10,
+                        life: 1.0,
+                        color: color
+                    });
+                }
+            },
+
+            loop: function(timestamp) {
+                if (APP_STATE.currentView !== 'game') return;
+
+                const dt = (timestamp - this.lastTime) / 16; // Normalize to ~60fps
+                this.lastTime = timestamp;
+
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
+                // 更新和繪製方塊
+                this.blocks.forEach(b => {
+                    // 運動
+                    b.x += b.vx * dt;
+                    b.y += b.vy * dt;
+
+                    // 邊界反彈
+                    if (b.x <= 0 || b.x + b.size >= this.canvas.width) b.vx *= -1;
+                    if (b.y <= 0 || b.y + b.size >= this.canvas.height) b.vy *= -1;
+
+                    // 限制邊界內
+                    b.x = Math.max(0, Math.min(b.x, this.canvas.width - b.size));
+                    b.y = Math.max(0, Math.min(b.y, this.canvas.height - b.size));
+
+                    // 震動效果
+                    let drawX = b.x;
+                    if (b.shake > 0) {
+                        drawX += (Math.random() - 0.5) * 10;
+                        b.shake--;
+                    }
+
+                    // 繪製方塊 (像 Mario 的 ? 方塊)
+                    this.ctx.fillStyle = b.color;
+                    this.ctx.fillRect(drawX, b.y, b.size, b.size);
+                    
+                    // 邊框
+                    this.ctx.lineWidth = 3;
+                    this.ctx.strokeStyle = '#B45309'; // Dark gold/brown
+                    this.ctx.strokeRect(drawX, b.y, b.size, b.size);
+                    
+                    // 鉚釘細節
+                    this.ctx.fillStyle = '#78350F';
+                    this.ctx.fillRect(drawX+2, b.y+2, 2, 2);
+                    this.ctx.fillRect(drawX+b.size-4, b.y+2, 2, 2);
+                    this.ctx.fillRect(drawX+2, b.y+b.size-4, 2, 2);
+                    this.ctx.fillRect(drawX+b.size-4, b.y+b.size-4, 2, 2);
+
+                    // 文字
+                    this.ctx.fillStyle = '#78350F';
+                    this.ctx.font = `bold ${b.size * 0.6}px "Press Start 2P", monospace`;
+                    this.ctx.textAlign = 'center';
+                    this.ctx.textBaseline = 'middle';
+                    this.ctx.fillText(b.char, drawX + b.size/2, b.y + b.size/2 + 2); // +2 for visual center
+                });
+
+                // 更新和繪製粒子
+                for (let i = this.particles.length - 1; i >= 0; i--) {
+                    let p = this.particles[i];
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= 0.05;
+                    p.vy += 0.5; // 重力
+
+                    if (p.life <= 0) {
+                        this.particles.splice(i, 1);
+                    } else {
+                        this.ctx.globalAlpha = p.life;
+                        this.ctx.fillStyle = p.color;
+                        this.ctx.fillRect(p.x, p.y, 4, 4);
+                        this.ctx.globalAlpha = 1.0;
+                    }
+                }
+
+                this.rafId = requestAnimationFrame(this.loop.bind(this));
+            },
+
+            skipWord: function() {
+                const session = APP_STATE.gameSession;
+                // 記錄為跳過
+                session.errors.push({ word: session.currentWord, skipped: true });
+                session.currentIndex++;
+                this.nextWord();
+            },
+
+            exit: function() {
+                if(confirm('確定要退出遊戲嗎？進度將不會保存。')) {
+                    cancelAnimationFrame(this.rafId);
+                    View.renderHome();
+                }
+            }
+        };
+
+        // --- 7. 交互控制器 (Actions) ---
+        const Actions = {
+            showStartModal: function(index) {
+                const list = APP_STATE.lists[index];
+                const max = list.words.length;
+                
+                const html = `
+                    <div class="bg-white rounded-lg p-6 max-w-sm w-full shadow-2xl border-4 border-green-500 text-gray-800">
+                        <h3 class="font-bold text-xl mb-4 text-green-700 text-center">開始遊戲</h3>
+                        <p class="mb-2 font-bold">${list.name}</p>
+                        <div class="mb-6">
+                            <label class="block text-sm mb-1">單詞數量: <span id="word-count-val" class="text-blue-600 font-bold">5</span></label>
+                            <input type="range" id="word-count-slider" min="1" max="${max}" value="${Math.min(5, max)}" 
+                                class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-green-500"
+                                oninput="document.getElementById('word-count-val').innerText = this.value">
+                            <div class="flex justify-between text-xs text-gray-400 mt-1">
+                                <span>1</span>
+                                <span>${max}</span>
+                            </div>
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick="Modal.close()" class="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 rounded">取消</button>
+                            <button onclick="Modal.close(); Game.start(${index}, parseInt(document.getElementById('word-count-slider').value))" 
+                                class="flex-1 bg-green-500 hover:bg-green-600 text-white font-bold py-2 rounded btn-mario">
+                                GO!
+                            </button>
+                        </div>
+                    </div>
+                `;
+                Modal.show(html);
+            },
+
+            showCreateModal: function() {
+                this.openEditor(null);
+            },
+
+            editList: function(index) {
+                this.openEditor(index);
+            },
+
+            openEditor: function(index) {
+                const isEdit = index !== null;
+                const list = isEdit ? APP_STATE.lists[index] : { name: "新列表", words: [] };
+                
+                // 將 words 轉換為換行分隔的字符串以便簡單編輯 (或使用更複雜的表格UI)
+                // 這裡我們使用一個簡單的行編輯器邏輯
+                let wordsRows = list.words.map((w, i) => 
+                    `<tr id="row-${i}">
+                        <td><input type="text" value="${w.zh}" class="w-full border p-1 rounded text-sm mb-1" placeholder="中文"></td>
+                        <td><input type="text" value="${w.en}" class="w-full border p-1 rounded text-sm mb-1" placeholder="English"></td>
+                        <td class="text-center"><button onclick="this.closest('tr').remove()" class="text-red-500"><i class="fas fa-minus-circle"></i></button></td>
+                    </tr>`
+                ).join('');
+
+                const html = `
+                    <div class="bg-white rounded-lg p-4 max-w-2xl w-full h-[80vh] flex flex-col shadow-2xl border-4 border-yellow-500 text-gray-800">
+                        <h3 class="font-bold text-xl mb-2 text-yellow-700 text-center">${isEdit ? '編輯列表' : '創建列表'}</h3>
+                        
+                        <div class="mb-4">
+                            <label class="block text-xs font-bold text-gray-600">列表名稱</label>
+                            <input type="text" id="edit-list-name" value="${list.name}" class="w-full border-2 border-gray-300 p-2 rounded focus:border-yellow-500 outline-none">
+                        </div>
+
+                        <div class="flex-1 overflow-hidden flex flex-col border rounded bg-gray-50">
+                            <div class="overflow-y-auto p-2 flex-1">
+                                <table class="w-full">
+                                    <thead>
+                                        <tr class="text-left text-xs text-gray-500">
+                                            <th class="w-[45%]">中文提示</th>
+                                            <th class="w-[45%]">英文單詞</th>
+                                            <th class="w-[10%]"></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="edit-table-body">
+                                        ${wordsRows}
+                                    </tbody>
+                                </table>
+                                <button onclick="Actions.addEditorRow()" class="w-full mt-2 py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-gray-100 text-sm">
+                                    <i class="fas fa-plus"></i> 添加單詞
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="flex gap-2 mt-4">
+                            <button onclick="Modal.close()" class="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 rounded">取消</button>
+                            <button onclick="Actions.saveList(${isEdit ? index : 'null'})" class="flex-1 bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 rounded btn-mario">保存</button>
+                        </div>
+                    </div>
+                `;
+                Modal.show(html);
+            },
+
+            addEditorRow: function() {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><input type="text" class="w-full border p-1 rounded text-sm mb-1" placeholder="中文"></td>
+                    <td><input type="text" class="w-full border p-1 rounded text-sm mb-1" placeholder="English"></td>
+                    <td class="text-center"><button onclick="this.closest('tr').remove()" class="text-red-500"><i class="fas fa-minus-circle"></i></button></td>
+                `;
+                document.getElementById('edit-table-body').appendChild(tr);
+                // 自動滾動到底部
+                tr.scrollIntoView({ behavior: 'smooth' });
+            },
+
+            saveList: function(index) {
+                const name = document.getElementById('edit-list-name').value.trim();
+                if(!name) return alert('請輸入列表名稱');
+
+                const rows = document.querySelectorAll('#edit-table-body tr');
+                const words = [];
+                rows.forEach(row => {
+                    const inputs = row.querySelectorAll('input');
+                    const zh = inputs[0].value.trim();
+                    const en = inputs[1].value.trim();
+                    if(zh && en) {
+                        // 簡單校驗：只允許英文字母
+                        const cleanEn = en.replace(/[^a-zA-Z]/g, '');
+                        if(cleanEn) words.push({zh, en: cleanEn});
+                    }
+                });
+
+                if(words.length === 0) return alert('請至少添加一個有效的單詞');
+
+                const newList = {
+                    id: index !== null ? APP_STATE.lists[index].id : Date.now().toString(),
+                    name: name,
+                    isDefault: false,
+                    words: words
+                };
+
+                if(index !== null) {
+                    APP_STATE.lists[index] = newList;
+                } else {
+                    APP_STATE.lists.push(newList);
+                }
+
+                Storage.save();
+                Modal.close();
+                View.renderHome();
+            },
+
+            deleteList: function(index) {
+                if(confirm(`確定要刪除 "${APP_STATE.lists[index].name}" 嗎？`)) {
+                    APP_STATE.lists.splice(index, 1);
+                    Storage.save();
+                    View.renderHome();
+                }
+            },
+
+            showImportModal: function() {
+                const html = `
+                    <div class="bg-white rounded-lg p-6 max-w-md w-full shadow-2xl border-4 border-purple-500 text-gray-800">
+                        <h3 class="font-bold text-xl mb-4 text-purple-700 text-center">導入 Excel 詞彙表</h3>
+                        <p class="text-sm text-gray-600 mb-4">請上傳 .xlsx 文件。第一列(A)為中文，第二列(B)為英文。</p>
+                        
+                        <div class="flex flex-col gap-4">
+                            <input type="file" id="excel-file" accept=".xlsx, .xls" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-purple-50 file:text-purple-700 hover:file:bg-purple-100"/>
+                            
+                            <button onclick="Actions.downloadTemplate()" class="text-blue-500 text-sm hover:underline"><i class="fas fa-download"></i> 下載 Excel 範本</button>
+
+                            <div class="flex gap-2 mt-2">
+                                <button onclick="Modal.close()" class="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 rounded">取消</button>
+                                <button onclick="Actions.processImport()" class="flex-1 bg-purple-500 hover:bg-purple-600 text-white font-bold py-2 rounded btn-mario">導入</button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                Modal.show(html);
+            },
+
+            downloadTemplate: function() {
+                const ws = XLSX.utils.aoa_to_sheet([["中文", "English"], ["貓", "cat"], ["狗", "dog"]]);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Template");
+                XLSX.writeFile(wb, "word_mario_template.xlsx");
+            },
+
+            processImport: function() {
+                const fileInput = document.getElementById('excel-file');
+                if(!fileInput.files.length) return alert('請選擇文件');
+                
+                const file = fileInput.files[0];
+                const reader = new FileReader();
+                
+                reader.onload = function(e) {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const workbook = XLSX.read(data, {type: 'array'});
+                        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                        const jsonData = XLSX.utils.sheet_to_json(firstSheet, {header: 1}); // Array of arrays
+                        
+                        // 解析數據 (跳過第一行表頭如果是 中文/English)
+                        const words = [];
+                        jsonData.forEach((row, idx) => {
+                            if(idx === 0 && (row[0] === '中文' || row[1] === 'English')) return; // 跳過標題
+                            if(row[0] && row[1]) {
+                                const cleanEn = String(row[1]).replace(/[^a-zA-Z]/g, '');
+                                if(cleanEn) words.push({zh: String(row[0]), en: cleanEn});
+                            }
+                        });
+
+                        if(words.length === 0) throw new Error("未找到有效數據");
+
+                        const listName = file.name.replace(/\.[^/.]+$/, "");
+                        APP_STATE.lists.push({
+                            id: Date.now().toString(),
+                            name: listName,
+                            isDefault: false,
+                            words: words
+                        });
+                        
+                        Storage.save();
+                        Modal.close();
+                        View.renderHome();
+                        alert(`成功導入 ${words.length} 個單詞！`);
+
+                    } catch (err) {
+                        console.error(err);
+                        alert('導入失敗，請檢查文件格式。');
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            }
+        };
+
+        // --- 8. 初始化與雲朵動畫邏輯 ---
+        function initClouds() {
+            const container = document.getElementById('clouds-container');
+            const createCloud = () => {
+                const el = document.createElement('div');
+                el.className = 'cloud';
+                const width = Math.random() * 100 + 50;
+                el.style.width = width + 'px';
+                el.style.height = (width * 0.6) + 'px';
+                el.style.top = (Math.random() * 50) + '%';
+                el.style.left = '-200px';
+                el.style.opacity = Math.random() * 0.5 + 0.3;
+                
+                const duration = Math.random() * 20 + 20; // 20-40s
+                el.style.animationDuration = duration + 's';
+                
+                container.appendChild(el);
+                
+                setTimeout(() => el.remove(), duration * 1000);
+            };
+
+            // 初始生成一些
+            for(let i=0; i<5; i++) {
+                setTimeout(createCloud, i * 2000);
+            }
+            setInterval(createCloud, 5000);
+        }
+
+        // 程序入口
+        window.addEventListener('load', () => {
+            Storage.load();
+            View.renderHome();
+            initClouds();
+            
+            // 預加載語音
+            if('speechSynthesis' in window) {
+                window.speechSynthesis.getVoices();
+            }
+        });
+
+    </script>
+</body>
+</html>
